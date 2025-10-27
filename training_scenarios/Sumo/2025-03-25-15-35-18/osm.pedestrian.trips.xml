@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2025-03-25 15:35:25.305801 by osmWebWizard.py v1_22_0+0002-63e50f52594
+<configuration>
+    <net-file value="C:\Users\mateu\Sumo\2025-03-25-15-35-18\osm.net.xml.gz"/>
+    <output-trip-file value="C:\Users\mateu\Sumo\2025-03-25-15-35-18\osm.pedestrian.trips.xml"/>
+    <route-file value="C:\Users\mateu\Sumo\2025-03-25-15-35-18\osm.pedestrian.rou.xml"/>
+    <pedestrians value="True"/>
+    <prefix value="ped"/>
+    <vehicle-class value="pedestrian"/>
+    <fringe-factor value="1"/>
+    <max-distance value="2000.0"/>
+    <insertion-density value="10.0"/>
+</configuration>
+-->
+
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+    <vType id="ped_pedestrian" vClass="pedestrian"/>
+    <person id="ped0" depart="0.00" type="ped_pedestrian">
+        <walk from="1275726192#1" to="-1113628214"/>
+    </person>
+    <person id="ped1" depart="532.28" type="ped_pedestrian">
+        <walk from="-383092244#0" to="-236583903"/>
+    </person>
+    <person id="ped2" depart="1064.57" type="ped_pedestrian">
+        <walk from="383092243" to="23168842#0"/>
+    </person>
+    <person id="ped3" depart="1596.85" type="ped_pedestrian">
+        <walk from="383092245#1" to="-1275726192#1"/>
+    </person>
+    <person id="ped4" depart="2129.14" type="ped_pedestrian">
+        <walk from="-383092246#0" to="-1113628214"/>
+    </person>
+    <person id="ped5" depart="2661.42" type="ped_pedestrian">
+        <walk from="-236583903" to="1113628214"/>
+    </person>
+    <person id="ped6" depart="3193.71" type="ped_pedestrian">
+        <walk from="-1113628214" to="-23168842#1"/>
+    </person>
+</routes>

@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8'?>
+<configuration>
+  <input>
+    <net-file value="C:\Users\mateu\PycharmProjects\RL_sumo\training_scenarios\Sumo\2025-03-25-15-35-18\proste_skrz_sym.net.xml" />
+    <route-files value="complex_showcase.rou.xml" />
+  </input>
+  <time>
+    <begin value="0" />
+    <end value="7200" />
+  </time>
+  <output>
+    <tripinfo-output value="complex_showcase_tripinfo.xml" />
+  </output>
+</configuration>

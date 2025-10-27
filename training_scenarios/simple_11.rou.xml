@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+  <!-- Routes -->
+  <route id="r_simple_11" edges="-1170476307#1 1172778868 301062514#0 301062514#1 331248440" />
+  <!-- Vehicles, persons and containers (sorted by depart) -->
+  <flow id="f_simple_11" begin="0.00" route="r_simple_11" end="3600.00" vehsPerHour="720" />
+</routes>

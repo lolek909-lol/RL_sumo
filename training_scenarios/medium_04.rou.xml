@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+  <!-- Routes -->
+  <route id="r_medium_04_0" edges="1264414908 1172778868 301062514#0 301062514#1 331248440" />
+  <route id="r_medium_04_1" edges="-1170476307#1 1170476307#0" />
+  <route id="r_medium_04_2" edges="28458084#0 28458084#1 -1170476306#1" />
+  <!-- Vehicles, persons and containers (sorted by depart) -->
+  <flow id="f_medium_04_0" begin="0.00" route="r_medium_04_0" end="3600.00" vehsPerHour="325" />
+  <flow id="f_medium_04_1" begin="300.00" route="r_medium_04_1" end="3600.00" vehsPerHour="540" />
+  <flow id="f_medium_04_2" begin="600.00" route="r_medium_04_2" end="3600.00" vehsPerHour="700" />
+</routes>

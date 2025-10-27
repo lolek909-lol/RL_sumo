@@ -1,0 +1,23 @@
+<?xml version='1.0' encoding='utf-8'?>
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+  <!-- Routes -->
+  <route id="r_commuter_0" edges="-331248440 -301062514#1 -301062514#0 -1172778868 -1015766536#1 -28458084#0" />
+  <route id="r_commuter_1" edges="1264414908 1170476307#0" />
+  <route id="r_commuter_2" edges="-331248440 -301062514#1 -301062514#0 -1172778868 1170476307#0" />
+  <route id="r_commuter_3" edges="-1170476307#1 -1170476306#1" />
+  <route id="r_crosstown_0" edges="28458084#0 28458084#1 -1170476306#1" />
+  <route id="r_crosstown_1" edges="28458084#0 28458084#1 -1015766536#1 -28458084#0" />
+  <route id="r_heavy" edges="1264414908 -1015766536#1 -28458084#0" />
+  <route id="r_emergency" edges="28458084#0 28458084#1 -1170476306#1" />
+  <!-- Vehicles, persons and containers (sorted by depart) -->
+  <flow id="f_pattern_0" begin="0.00" route="r_commuter_0" end="7200.00" vehsPerHour="506" />
+  <flow id="f_pattern_1" begin="200.00" route="r_commuter_1" end="7200.00" vehsPerHour="123" />
+  <flow id="f_pattern_2" begin="400.00" route="r_commuter_2" end="7200.00" vehsPerHour="288" />
+  <flow id="f_pattern_3" begin="600.00" route="r_commuter_3" end="7200.00" vehsPerHour="246" />
+  <flow id="f_pattern_4" begin="800.00" route="r_crosstown_0" end="7200.00" vehsPerHour="359" />
+  <flow id="f_pattern_5" begin="1000.00" route="r_crosstown_1" end="7200.00" vehsPerHour="200" />
+  <flow id="f_pattern_6" begin="1200.00" route="r_heavy" end="7200.00" vehsPerHour="2000" />
+  <vehicle id="emergency_0" route="r_emergency" depart="1200.00" color="red" />
+  <vehicle id="emergency_1" route="r_emergency" depart="2800.00" color="red" />
+  <vehicle id="emergency_2" route="r_emergency" depart="4500.00" color="red" />
+</routes>

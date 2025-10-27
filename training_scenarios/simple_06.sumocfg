@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8'?>
+<configuration>
+  <input>
+    <net-file value="..\..\..\Sumo\2025-03-25-15-35-18\proste_skrz_sym.net.xml" />
+    <route-files value="simple_06.rou.xml" />
+  </input>
+  <time>
+    <begin value="0" />
+    <end value="3600" />
+  </time>
+  <output>
+    <tripinfo-output value="simple_06_tripinfo.xml" />
+  </output>
+</configuration>
