@@ -1,6 +1,8 @@
 from cmath import phase
 from collections import deque
 from numpy import dtype
+from sympy.physics.units import lightyear
+
 from dqn_model import CriticNet, StringGeneratorNet, start_sumo
 import numpy as np
 import matplotlib.pyplot as plt
@@ -33,11 +35,16 @@ class Junction:
         print(f"Skrzyżowanie {self.junction_id}, ma {self.num_signals} sygnałów świetlnych")
 
         self.state_history = deque(maxlen=20)
-        self.expanded_state_history = deque(maxlen=20)
+        self.lights_history = deque(maxlen=20)
         self.current_signal_string = 'r' * self.num_signals  # Start with all red
 
         # Reward tracking
         self.reward_history = deque(maxlen=100)
+
+    def encode_signal_char(self, char):
+        """Encode signal character to number for neural network"""
+        encoding = {'G': 1.0, 'g': 0.8, 'y': 0.0, 'r': -1.0}
+        return encoding.get(char, 0.0)
 
     def get_state(self):
         """Get current state including vehicle counts and current signal string"""
@@ -48,8 +55,10 @@ class Junction:
 
             vehicle_counts = [traci.lane.getLastStepVehicleNumber(lane) for lane in self.lanes]
 
+
             # Add current signal string as part of state (encoded as numbers)
             signal_encoded = [self.encode_signal_char(c) for c in self.current_signal_string]
+            self.lights_history.appendleft(signal_encoded)
 
             # Add waiting times for better state representation
             waiting_times = []
@@ -69,11 +78,6 @@ class Junction:
         except (traci.exceptions.FatalTraCIError, traci.exceptions.TraCIException) as e:
             print(f"TraCI error in get_state: {e}")
             return [0] * (len(self.lanes) * 2 + self.num_signals)
-
-    def encode_signal_char(self, char):
-        """Encode signal character to number for neural network"""
-        encoding = {'G': 1.0, 'g': 0.8, 'y': 0.0, 'r': -1.0}
-        return encoding.get(char, 0.0)
 
     def decode_signal_action(self, action_probs):
         """Convert neural network output to valid signal string"""
@@ -170,7 +174,7 @@ class Junction:
 
             # Calculate reward components
             if total_vehicles > 0:
-                # nagroda przeciętnej prędkości (wspomaga ruch)
+                # nagroda za przeciętną prędkość (wspomaga ruch)
                 avg_speed = total_speed / total_vehicles
                 reward += avg_speed * 2.0
 
@@ -182,10 +186,32 @@ class Junction:
                 queue_penalty = stopped_vehicles * 0.5
                 reward -= queue_penalty
 
-                # Nagorda za przepustowość (prefer fewer vehicles remaining)
+                # Nagroda za przepustowość
                 throughput_bonus = max(0, 20 - total_vehicles) * 0.2
                 reward += throughput_bonus
+                greens = ['g', 'G']
 
+                # Nagroda za właściwą zmianę świateł
+                lights_history_list = list(self.lights_history)
+                lights_bonus = 0
+                for light in range(len(self.lights_history[0])):
+                    # Bezpośrednia zmiana z zielonego na czerwony
+                    if lights_history_list[0][light] == 'r' and lights_history_list[1][light] in greens:
+                        lights_bonus -= 1
+                    # Bezpośrednia zmiana z czerwonego na zielony
+                    if lights_history_list[0][light] in greens and lights_history_list[1][light] == 'r':
+                        lights_bonus -= 1
+                    # Zmiana z zielonego na żółty przez 3 sekundy na czerwony
+                    if lights_history_list[0][light] == 'r' and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'y' and lights_history_list[3][light] == 'y' and lights_history_list[4][light] in greens:
+                        lights_bonus += 2
+                    # Zmiana z zielonego na żółty przez 1 sekundę na czerwony
+                    if lights_history_list[0][light] in greens and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'r':
+                        lights_bonus += 1.5
+                    # Trzymywania światała dłużej dla zachowania naturalności
+                    if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] and lights_history_list[0][light] != 'y':
+                        lights_bonus += 0.5
+
+                reward += lights_bonus
 
 
             # Small penalty for emergency braking (safety consideration)
@@ -194,10 +220,12 @@ class Junction:
                 try:
                     acc = traci.vehicle.getAcceleration(vehicle_id)
                     max_decel = traci.vehicle.getDecel(vehicle_id)
-                    if acc < -0.8 * max_decel:  # Hard braking
+                    if acc < -0.8 * max_decel:
                         reward -= 1.0
                 except:
                     continue
+
+
 
             # Track reward for monitoring
             self.reward_history.append(reward)
@@ -209,7 +237,7 @@ class Junction:
 
 
 class PPOBuffer:
-    """Buffer for storing trajectories for PPO training"""
+    """Bufor na dane, tj. pojemnik na epizod to późniejszego przetworzenia"""
 
     def __init__(self, size, state_dim, action_dim, device):
         self.size = size
