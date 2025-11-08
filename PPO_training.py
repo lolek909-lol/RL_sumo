@@ -11,6 +11,8 @@ from datetime import datetime
 import subprocess
 import platform
 import time
+import csv
+import pandas as pd
 
 class Junction:
     def __init__(self, junction_id):
@@ -137,7 +139,7 @@ class Junction:
         5. Kara za bezpieczeństwo: -1.0 za każde gwałtowne hamowanie (uwzględnienie bezpieczeństwa)
         6. Nagroda za właściwą zmianę świateł: +2 (Jeśli r -> y -> g/G lub g/G -> y -> r) Badamy, czy zmiana świateł jest właściwa (musimy się dostać do historii i to z niej wyliczyć tą karę))
         7. Nagroda za minimalne czasy na zmianę świateł: () Myślę, że te wszystkie z światami można wywalić potem w trakcie uczenia
-
+        8. Kara za teleportatcje
         """
         try:
             # Check if connection is still active
@@ -197,7 +199,7 @@ class Junction:
                         lights_bonus -= 1
                     # Zmiana z zielonego na żółty przez 3 sekundy na czerwony
                     if lights_history_list[0][light] == 'r' and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'y' and lights_history_list[3][light] == 'y' and lights_history_list[4][light] in greens:
-                        lights_bonus += 2
+                        lights_bonus += 2.5
                     # Zmiana z zielonego na żółty przez 1 sekundę na czerwony
                     if lights_history_list[0][light] in greens and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'r':
                         lights_bonus += 1.5
@@ -209,13 +211,15 @@ class Junction:
                     if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] == 'r':
                         lights_bonus += 0.5
 
+
                 reward += lights_bonus
 
 
-            # Kara za zbyt mocne hamowanie
+
             vehicle_ids = traci.vehicle.getIDList()
             for vehicle_id in vehicle_ids:
                 try:
+                    # Kara za zbyt mocne hamowanie
                     acc = traci.vehicle.getAcceleration(vehicle_id)
                     max_decel = traci.vehicle.getDecel(vehicle_id)
                     if acc < -0.8 * max_decel:
@@ -223,9 +227,14 @@ class Junction:
                 except:
                     continue
 
+            # kara za teleportowanie
+            teleporting_vehicle_ids = traci.simulation.getStartingTeleportIDList()
+            for vehicle_id in teleporting_vehicle_ids:
+                reward -= 1.0
 
 
-            # Track reward for monitoring
+
+            # Śledzenie nagrody
             self.reward_history.append(reward)
             return reward
 
@@ -486,8 +495,11 @@ def finding_files2():
     folders = {
         "Easy": "C:/Users/mateu/Sumo/Easy",
         "Quiet_easy": "C:/Users/mateu/Sumo/Quiet_easy",
+        "easy_count_30": "C:/Users/mateu/Sumo/easy_count_30",
         "Medium": "C:/Users/mateu/Sumo/Medium",
-        "Hard": "C:/Users/mateu/Sumo/Hard"
+        "medium_count_50": "C:/Users/mateu/Sumo/medium_count_50",
+        "Hard": "C:/Users/mateu/Sumo/Hard",
+        "hard_count_100": "C:/Users/mateu/Sumo/hard_count_100"
     }
 
     cfg_files = []
@@ -508,29 +520,12 @@ def finding_files2():
 
 
 
-def kill_sumo_processes():
-    """Kill any running SUMO processes"""
-    try:
-        if platform.system() == "Windows":
-            subprocess.run(["taskkill", "/F", "/IM", "sumo.exe"],
-                          stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-            subprocess.run(["taskkill", "/F", "/IM", "sumo-gui.exe"],
-                          stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-        else:
-            subprocess.run(["pkill", "-9", "sumo"],
-                          stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    except:
-        pass
-
-
-
-
-def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
+def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=False):
     """Main training loop"""
+    training_memory = []
     for episode in range(episodes):
         print(f"\n=== Episode {episode} ===")
 
-        use_gui = True
         try:
             print(cfg_files[f_id])
             start_sumo(gui=use_gui, sumo_cfg_=cfg_files[f_id])
@@ -567,15 +562,17 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
                 )
 
             total_reward = 0
+            episode_memory = []
+            episode_mean_reward = []
+            episode_count_actions = []
             episode_rewards = []
+            episode_actions = []
 
             # Run simulation steps
             for step in range(3600):
                 try:
                     if not traci.isLoaded():
                         break
-                    print("Traci loaded")
-
                     traci.simulationStep()
 
                     if traci.simulation.getMinExpectedNumber() <= 0:
@@ -592,13 +589,27 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
                     if not success:
                         break
 
-                    # Get reward
+                    # Nagroda
                     reward = junction.get_reward()
                     total_reward += reward
+
+                    # Tworzenie pamięci
+                    episode_actions.append(signal_string)
                     episode_rewards.append(reward)
+
 
                     # Log rewards periodically
                     if step % 200 == 0:
+                        mean_reward = np.mean(episode_rewards)
+                        episode_mean_reward.append(mean_reward)
+                        Gs = sum([list(signal_string).count('G') for signal_string in episode_actions])
+                        gs = sum([list(signal_string).count('g') for signal_string in episode_actions])
+                        ys = sum([list(signal_string).count('y') for signal_string in episode_actions])
+                        rs = sum([list(signal_string).count('r') for signal_string in episode_actions])
+                        episode_count_actions.append([Gs, gs, ys, rs])
+
+                        episode_rewards = []
+                        episode_actions = []
                         print(f"Step {step}: Reward: {reward:.2f}, Signal: {signal_string}")
 
                     done = (step >= 3599)
@@ -626,6 +637,11 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
             print(f"  Average reward per step: {avg_reward:.4f}")
             print(f"  Steps completed: {len(episode_rewards)}")
 
+            episode_memory.append(
+                [episode_count_actions, episode_mean_reward, total_reward, cfg_files[f_id], avg_reward])
+            training_memory.append(episode_memory)
+
+
         except Exception as e:
             print(f"Error in episode {episode}: {e}")
         finally:
@@ -635,48 +651,75 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
             except:
                 pass
 
-    return junction, agent
+    return junction, agent, training_memory
 
+
+def save_training_to_csv(training_memory, filename="training_log.csv"):
+    header = ["episode", "total_reward", "avg_reward", "cfg_file", "mean_rewards", "action_counts"]
+    file_exists = os.path.exists(filename)
+
+    with open(filename, mode='a', newline='') as file:
+        writer = csv.writer(file)
+        if not file_exists:
+            writer.writerow(header)
+
+        for episode_memory in training_memory:
+            for data in episode_memory:
+                episode_count_actions, episode_mean_reward, total_reward, cfg_file, avg_reward = data
+                writer.writerow([
+                    len(training_memory) - 1,
+                    total_reward,
+                    avg_reward,
+                    cfg_file,
+                    episode_mean_reward,
+                    episode_count_actions
+                ])
 
 # Main training loop
 def main():
     cfg_files = finding_files()
-    junction = None
-    agent = None
-
-    num_of_episodes = []
-
-    # Training on multiple scenarios
-    for f_id in range(2, 5):
-        episodes = 10
-        num_of_episodes.append(episodes)
-        junction, agent = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
-
-    episodes = 5
-    f_id = 0
-    num_of_episodes.append(episodes)
-    junction, agent = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
-
-    print(f"Total episodes trained: {sum(num_of_episodes)}")
-
-
-
-def main2():
-    cfg_files = finding_files2()
     print(cfg_files)
     junction = None
     agent = None
 
     num_of_episodes = []
 
-    # Training on multiple scenarios
-    for f_id in range(3):
-        episodes = 10
+    # chce zmienić to tak, żeby każdy z epizodów był po kolei 2 razy w treningu
+    # Trening na moich scenariuszach
+    for f_id in range(5, 10):
+        episodes = 2
         num_of_episodes.append(episodes)
-        junction, agent = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
+        junction, agent, training_memory = ppo_main_loop(cfg_files, f_id, episodes, junction, agent, use_gui=False)
+        save_training_to_csv(training_memory)
+
+
+    for f_id in range(1, 5):
+        episodes = 2
+        num_of_episodes.append(episodes)
+        junction, agent, training_memory = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
+        save_training_to_csv(training_memory)
+
+
+    cfg_files2 = finding_files2()
+    print(cfg_files2)
+
+    # Traning na scenariuszach z OSM WebWizard
+    for f_id in range(len(cfg_files2)):
+        episodes = 2
+        num_of_episodes.append(episodes)
+        junction, agent, training_memory = ppo_main_loop(cfg_files2, f_id, episodes, junction, agent, use_gui=False)
+        save_training_to_csv(training_memory)
+
+    episodes = 2
+    f_id = 0
+    num_of_episodes.append(episodes)
+    junction, agent, training_memory = ppo_main_loop(cfg_files, f_id, episodes, junction, agent, use_gui=True)
+    save_training_to_csv(training_memory)
+
+    print(f"Total episodes trained: {sum(num_of_episodes)}")
+
 
 
 if __name__ == "__main__":
     main()
 
-# main2()
