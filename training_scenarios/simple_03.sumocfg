@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <configuration>
   <input>
-    <net-file value="..\..\..\Sumo\2025-03-25-15-35-18\proste_skrz_sym.net.xml" />
+    <net-file value="C:\Users\mateu\PycharmProjects\RL_sumo\training_scenarios\Sumo\2025-03-25-15-35-18\proste_skrz_sym.net.xml" />
     <route-files value="simple_03.rou.xml" />
   </input>
   <time>

@@ -17,7 +17,7 @@ def start_sumo(sumo_cfg_="C:/Users/mateu/Desktop/Sumo/2025-03-25-15-35-18/proste
     if gui:
         sumo_cmd = ["sumo-gui", "-c", sumo_cfg_]
     else:
-        sumo_cmd = ["sumo", "-c", sumo_cfg_, "--remote-port"]
+        sumo_cmd = ["sumo", "-c", sumo_cfg_]
 
 
 

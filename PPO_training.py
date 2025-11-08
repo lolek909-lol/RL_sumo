@@ -573,6 +573,7 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=
                 try:
                     if not traci.isLoaded():
                         break
+
                     traci.simulationStep()
 
                     if traci.simulation.getMinExpectedNumber() <= 0:
