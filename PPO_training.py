@@ -1,22 +1,16 @@
-from cmath import phase
 from collections import deque
-from numpy import dtype
-from sympy.physics.units import lightyear
-
 from dqn_model import CriticNet, StringGeneratorNet, start_sumo
 import numpy as np
-import matplotlib.pyplot as plt
 import traci
 import torch
-from torch import nn
 import torch.optim as optim
 import os
 import torch.nn.functional as F
-import random
-from sumolib import checkBinary
-from ploting_and_history import tracker
 import glob
-
+from datetime import datetime
+import subprocess
+import platform
+import time
 
 class Junction:
     def __init__(self, junction_id):
@@ -25,7 +19,7 @@ class Junction:
 
         # Get traffic light links to understand the structure
         self.links = traci.trafficlight.getControlledLinks(self.junction_id)
-        self.num_signals = len([link for link_group in self.links for link in link_group])
+        self.num_signals = len(self.links)
         print(f"Ilość sygnałów {self.num_signals}")
 
         # Define valid signal states
@@ -207,14 +201,18 @@ class Junction:
                     # Zmiana z zielonego na żółty przez 1 sekundę na czerwony
                     if lights_history_list[0][light] in greens and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'r':
                         lights_bonus += 1.5
-                    # Trzymywania światała dłużej dla zachowania naturalności
-                    if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] and lights_history_list[0][light] != 'y':
+                    # Trzymywania światała zielonego dłużej dla zachowania naturalności
+                    if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] and lights_history_list[0][light] in greens:
+                        # dajemy niższą wagę nagrody, żeby jednak częściej włączone były czerwone światała niż zielone
+                        lights_bonus += 0.4
+                    # Trzymywania światała czerwonego dłużej dla zachowania naturalności
+                    if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] == 'r':
                         lights_bonus += 0.5
 
                 reward += lights_bonus
 
 
-            # Small penalty for emergency braking (safety consideration)
+            # Kara za zbyt mocne hamowanie
             vehicle_ids = traci.vehicle.getIDList()
             for vehicle_id in vehicle_ids:
                 try:
@@ -237,21 +235,32 @@ class Junction:
 
 
 class PPOBuffer:
-    """Bufor na dane, tj. pojemnik na epizod to późniejszego przetworzenia"""
+    """Bufor na dane, tj. pojemnik na epizod do późniejszego przetworzenia"""
 
     def __init__(self, size, state_dim, action_dim, device):
+        # wielkość buforu (2048)
         self.size = size
+        # cuda
         self.device = device
 
-        # Storage
+        # Przechowywanie
+
+        # Przechowywane stany
         self.states = torch.zeros((size, state_dim), dtype=torch.float32, device=device)
+        # Przechowywane akcje
         self.actions = torch.zeros((size, action_dim), dtype=torch.float32, device=device)
+        # logarytmy prawdopodobieństwa wylosowania akcji wdg aktualnej polityki
         self.log_probs = torch.zeros(size, dtype=torch.float32, device=device)
+        # nagrody od środowiska
         self.rewards = torch.zeros(size, dtype=torch.float32, device=device)
+        # przewidywana wartość stanu. Używana do obliczania advantage function
         self.values = torch.zeros(size, dtype=torch.float32, device=device)
+        # flagi końca epizodu - agent wie gdzie przerwać pracę
         self.dones = torch.zeros(size, dtype=torch.bool, device=device)
 
+        # wskaźnik pozycji
         self.ptr = 0
+        # flaga czy buffer jest full
         self.full = False
 
     def store(self, state, action, log_prob, reward, value, done):
@@ -303,9 +312,9 @@ class PPOController:
         self.gamma = 0.99
         self.lam = 0.95
         self.clip_ratio = 0.2
-        self.target_kl = 0.01
-        self.policy_epochs = 10
-        self.value_epochs = 10
+        self.target_kl = 0.025
+        self.policy_epochs = 5
+        self.value_epochs = 5
 
         # PPO Buffer
         self.buffer = PPOBuffer(size=2048, state_dim=state_size, action_dim=action_size, device=device)
@@ -443,16 +452,19 @@ def save_model(actor, critic, episode, path="models"):
         'episode': episode,
         'actor': actor.state_dict(),
         'critic': critic.state_dict(),
-    }, os.path.join(path, "ppo_checkpoint.pth"))
+    }, os.path.join(path, f"ppo_checkpoint{datetime.today().strftime('%Y-%m-%d %H:%M:%S')}.pth"))
     print(f"[SAVING] Episode {episode}")
 
 
-def load_model(actor, critic, path="models/ppo_checkpoint.pth"):
-    if not os.path.exists(path):
+def load_latest_model(actor, critic, path="models"):
+    checkpoints = glob.glob(os.path.join(path, "ppo_checkpoint*.pth"))
+
+    if not checkpoints:
         print("[LOADING] No checkpoint found, starting from scratch")
         return 0
 
-    checkpoint = torch.load(path, map_location='cpu')
+    latest_checkpoint = max(checkpoints, key=os.path.getmtime)
+    checkpoint = torch.load(latest_checkpoint, map_location='cpu')
     actor.load_state_dict(checkpoint['actor'])
     critic.load_state_dict(checkpoint['critic'])
 
@@ -469,13 +481,58 @@ def finding_files(folder_path="C:/Users/mateu/PycharmProjects/RL_sumo/training_s
     return cfg_files
 
 
+def finding_files2():
+    """Find all .sumocfg files from different difficulty folders"""
+    folders = {
+        "Easy": "C:/Users/mateu/Sumo/Easy",
+        "Quiet_easy": "C:/Users/mateu/Sumo/Quiet_easy",
+        "Medium": "C:/Users/mateu/Sumo/Medium",
+        "Hard": "C:/Users/mateu/Sumo/Hard"
+    }
+
+    cfg_files = []
+
+    for name, folder_path in folders.items():
+        if not os.path.exists(folder_path):
+            print(f"WARNING: Folder does not exist: {folder_path}")
+            continue
+
+        files = glob.glob(os.path.join(folder_path, '*.sumocfg'))
+
+        if files:
+            cfg_file = files[0]  # Take first file
+            cfg_files.append(cfg_file)  # Append STRING not LIST
+            print(f"Found [{name}]: {cfg_file}")
+
+    return cfg_files
+
+
+
+def kill_sumo_processes():
+    """Kill any running SUMO processes"""
+    try:
+        if platform.system() == "Windows":
+            subprocess.run(["taskkill", "/F", "/IM", "sumo.exe"],
+                          stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            subprocess.run(["taskkill", "/F", "/IM", "sumo-gui.exe"],
+                          stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        else:
+            subprocess.run(["pkill", "-9", "sumo"],
+                          stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    except:
+        pass
+
+
+
+
 def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
-    """Main training loop using only PPO"""
+    """Main training loop"""
     for episode in range(episodes):
         print(f"\n=== Episode {episode} ===")
 
         use_gui = True
         try:
+            print(cfg_files[f_id])
             start_sumo(gui=use_gui, sumo_cfg_=cfg_files[f_id])
 
             # Initialize junction and agent
@@ -487,6 +544,7 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
                     continue
 
                 junction = Junction(junction_id=junction_ids[0])
+                print(f"Junction {junction_ids[0]}")
 
                 state_size = len(junction.lanes) * 2 + junction.num_signals
                 action_size = junction.get_num_actions()
@@ -495,7 +553,7 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
                 agent = PPOController(state_size=state_size, action_size=action_size)
 
                 # Load model on initialization
-                start_episode = load_model(
+                start_episode = load_latest_model(
                     actor=agent.actor,
                     critic=agent.critic,
                 )
@@ -516,6 +574,7 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
                 try:
                     if not traci.isLoaded():
                         break
+                    print("Traci loaded")
 
                     traci.simulationStep()
 
@@ -550,7 +609,8 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None):
                     # Update policy when buffer is full
                     if agent.buffer.full:
                         agent.update_policy()
-
+                except IndexError:
+                    pass
                 except Exception as e:
                     print(f"Error during simulation step {step}: {e}")
                     break
@@ -587,7 +647,7 @@ def main():
     num_of_episodes = []
 
     # Training on multiple scenarios
-    for f_id in range(1, 5):
+    for f_id in range(2, 5):
         episodes = 10
         num_of_episodes.append(episodes)
         junction, agent = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
@@ -600,5 +660,23 @@ def main():
     print(f"Total episodes trained: {sum(num_of_episodes)}")
 
 
+
+def main2():
+    cfg_files = finding_files2()
+    print(cfg_files)
+    junction = None
+    agent = None
+
+    num_of_episodes = []
+
+    # Training on multiple scenarios
+    for f_id in range(3):
+        episodes = 10
+        num_of_episodes.append(episodes)
+        junction, agent = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
+
+
 if __name__ == "__main__":
     main()
+
+# main2()
