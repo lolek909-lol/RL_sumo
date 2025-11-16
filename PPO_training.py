@@ -124,31 +124,19 @@ class Junction:
         """Return total number of action outputs needed"""
         return self.num_signals * len(self.valid_states)
 
+
     def get_reward(self):
         """
-        *** FUNKCJA NAGRODY DO TRENINGU PPO ***
-
-        Ta funkcja oblicza sygnał nagrody, który trenuje agenta PPO.
-        Nagroda jest oparta na metrykach optymalizacji przepływu ruchu:
-
-        SKŁADOWE NAGRODY:
-        1. Nagroda za średnią prędkość: +2.0 * średnia_prędkość (wspiera ruch pojazdów)
-        2. Kara za czas oczekiwania: -0.1 * średni_czas_oczekiwania (zniechęca do długiego czekania)
-        3. Kara za długość kolejki: -0.5 * zatrzymane_pojazdy (zapobiega kumulacji ruchu)
-        4. Nagroda za przepustowość: +0.2 * max(0, 20-liczba_pojazdów) (nagradza efektywne oczyszczanie)
-        5. Kara za bezpieczeństwo: -1.0 za każde gwałtowne hamowanie (uwzględnienie bezpieczeństwa)
-        6. Nagroda za właściwą zmianę świateł: +2 (Jeśli r -> y -> g/G lub g/G -> y -> r) Badamy, czy zmiana świateł jest właściwa (musimy się dostać do historii i to z niej wyliczyć tą karę))
-        7. Nagroda za minimalne czasy na zmianę świateł: () Myślę, że te wszystkie z światami można wywalić potem w trakcie uczenia
-        8. Kara za teleportatcje
+        SIMPLIFIED REWARD FUNCTION FOR PPO
+        Focus on core traffic metrics without overfitting to light patterns
         """
         try:
-            # Check if connection is still active
             if not traci.isLoaded():
-                return -10
+                return -1.0  # Small penalty, not catastrophic
 
-            reward = 0
+            reward = 0.0
 
-            # Collect traffic metrics
+            # === CORE TRAFFIC METRICS ===
             total_vehicles = 0
             total_speed = 0
             total_waiting = 0
@@ -165,117 +153,120 @@ class Junction:
                     total_speed += speed
                     total_waiting += waiting_time
 
-                    if speed < 0.1:  # Vehicle is essentially stopped
+                    if speed < 0.1:
                         stopped_vehicles += 1
 
-            # Calculate reward components
             if total_vehicles > 0:
-                # nagroda za przeciętną prędkość (wspomaga ruch)
+                # 1. Speed reward (normalized to [0, 1])
                 avg_speed = total_speed / total_vehicles
-                reward += avg_speed * 2.0
+                max_speed = 13.89  # ~50 km/h, typical urban speed
+                speed_reward = (avg_speed / max_speed) * 2.0
+                reward += speed_reward
 
-                # Kara za czas czekania
+                # 2. Waiting time penalty (normalized)
                 avg_waiting = total_waiting / total_vehicles
-                reward -= avg_waiting * 0.1
+                waiting_penalty = -min(avg_waiting / 60.0, 1.0)  # Cap at 60s
+                reward += waiting_penalty
 
-                # Kara za długość kolejek (Zniechęca do długich kolejek)
-                queue_penalty = stopped_vehicles * 0.5
-                reward -= queue_penalty
+                # 3. Queue penalty (normalized)
+                queue_ratio = stopped_vehicles / total_vehicles
+                queue_penalty = -queue_ratio * 0.5
+                reward += queue_penalty
 
-                # Nagroda za przepustowość
-                throughput_bonus = max(0, 20 - total_vehicles) * 0.2
+                # 4. Throughput bonus
+                # Reward keeping total vehicles low (good flow)
+                throughput_bonus = max(0, 1.0 - total_vehicles / 30.0) * 0.3
                 reward += throughput_bonus
-                greens = ['g', 'G']
+            else:
+                # No vehicles = slightly positive (efficient clearing)
+                reward += 0.1
 
-                # Nagroda za właściwą zmianę świateł
-                lights_history_list = list(self.lights_history)
-                lights_bonus = 0
-                for light in range(len(self.lights_history[0])):
-                    # Bezpośrednia zmiana z zielonego na czerwony
-                    if lights_history_list[0][light] == 'r' and lights_history_list[1][light] in greens:
-                        lights_bonus -= 1
-                    # Bezpośrednia zmiana z czerwonego na zielony
-                    if lights_history_list[0][light] in greens and lights_history_list[1][light] == 'r':
-                        lights_bonus -= 1
-                    # Zmiana z zielonego na żółty przez 3 sekundy na czerwony
-                    if lights_history_list[0][light] == 'r' and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'y' and lights_history_list[3][light] == 'y' and lights_history_list[4][light] in greens:
-                        lights_bonus += 2.5
-                    # Zmiana z zielonego na żółty przez 1 sekundę na czerwony
-                    if lights_history_list[0][light] in greens and lights_history_list[1][light] == 'y' and lights_history_list[2][light] == 'r':
-                        lights_bonus += 1.5
-                    # Trzymywania światała zielonego dłużej dla zachowania naturalności
-                    if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] and lights_history_list[0][light] in greens:
-                        # dajemy niższą wagę nagrody, żeby jednak częściej włączone były czerwone światała niż zielone
-                        lights_bonus += 0.4
-                    # Trzymywania światała czerwonego dłużej dla zachowania naturalności
-                    if lights_history_list[0][light] == lights_history_list[1][light] == lights_history_list[2][light] == 'r':
-                        lights_bonus += 0.5
-
-
-                reward += lights_bonus
-
-
-
+            # === SAFETY (MODERATE PENALTIES) ===
             vehicle_ids = traci.vehicle.getIDList()
+            harsh_brakes = 0
             for vehicle_id in vehicle_ids:
                 try:
-                    # Kara za zbyt mocne hamowanie
                     acc = traci.vehicle.getAcceleration(vehicle_id)
                     max_decel = traci.vehicle.getDecel(vehicle_id)
-                    if acc < -0.8 * max_decel:
-                        reward -= 1.0
+                    # Only penalize VERY harsh braking
+                    if acc < -0.9 * max_decel:
+                        harsh_brakes += 1
                 except:
                     continue
 
-            # kara za teleportowanie
-            teleporting_vehicle_ids = traci.simulation.getStartingTeleportIDList()
-            for vehicle_id in teleporting_vehicle_ids:
-                reward -= 1.0
+            # Moderate penalty per harsh brake
+            if harsh_brakes > 0:
+                reward -= harsh_brakes * 0.5
 
+            # === TELEPORTS (MODERATE PENALTY) ===
+            teleports = len(traci.simulation.getStartingTeleportIDList())
+            if teleports > 0:
+                reward -= teleports * 2.0  # Significant but not catastrophic
 
+            # === BASIC LIGHT SEQUENCE SANITY ===
+            # Only check if we have enough history
+            if len(self.lights_history) >= 3:
+                lights_history_list = list(self.lights_history)
+                greens = [1.0, 0.8]
 
-            # Śledzenie nagrody
+                light_bonus = 0.0
+                for light_idx in range(len(lights_history_list[0])):
+                    curr = lights_history_list[0][light_idx]
+                    prev = lights_history_list[1][light_idx]
+
+                    # Penalize direct green->red or red->green (no yellow)
+                    if (curr == -1.0 and prev in greens):  # green->red
+                        light_bonus -= 0.2
+                    elif (curr in greens and prev == -1.0):  # red->green
+                        light_bonus -= 0.2
+
+                    # Small bonus for stability (same light 3+ steps)
+                    if len(lights_history_list) >= 3:
+                        prev2 = lights_history_list[2][light_idx]
+                        if curr == prev == prev2 == -1.0:
+                            light_bonus += 0.07
+                        if curr == prev == prev2 in greens:
+                            light_bonus += 0.05
+
+                reward += light_bonus * 0.1  # Low weight on light patterns
+
+            # Clip total reward to reasonable range
+            reward = np.clip(reward, -5.0, 5.0)
+
             self.reward_history.append(reward)
             return reward
 
-        except (traci.exceptions.FatalTraCIError, traci.exceptions.TraCIException) as e:
+        except Exception as e:
             print(f"TraCI error in get_reward: {e}")
-            return -10
-
+            return -1.0  # Small penalty for errors
 
 class PPOBuffer:
-    """Bufor na dane, tj. pojemnik na epizod do późniejszego przetworzenia"""
+    """Buffer for storing episode data"""
 
     def __init__(self, size, state_dim, action_dim, device):
-        # wielkość buforu (2048)
         self.size = size
-        # cuda
         self.device = device
 
-        # Przechowywanie
-
-        # Przechowywane stany
+        # Store states
         self.states = torch.zeros((size, state_dim), dtype=torch.float32, device=device)
-        # Przechowywane akcje
-        self.actions = torch.zeros((size, action_dim), dtype=torch.float32, device=device)
-        # logarytmy prawdopodobieństwa wylosowania akcji wdg aktualnej polityki
+        # Store ACTUAL SAMPLED ACTIONS (not probabilities!)
+        self.actions = torch.zeros((size, action_dim), dtype=torch.long, device=device)  # Changed to long for indices
+        # Log probabilities of sampled actions
         self.log_probs = torch.zeros(size, dtype=torch.float32, device=device)
-        # nagrody od środowiska
+        # Rewards from environment
         self.rewards = torch.zeros(size, dtype=torch.float32, device=device)
-        # przewidywana wartość stanu. Używana do obliczania advantage function
+        # Predicted state values from critic
         self.values = torch.zeros(size, dtype=torch.float32, device=device)
-        # flagi końca epizodu - agent wie gdzie przerwać pracę
+        # Episode termination flags
         self.dones = torch.zeros(size, dtype=torch.bool, device=device)
 
-        # wskaźnik pozycji
         self.ptr = 0
-        # flaga czy buffer jest full
         self.full = False
 
-    def store(self, state, action, log_prob, reward, value, done):
-        """Store a single transition"""
+    def store(self, state, action_indices, log_prob, reward, value, done):
+        """Store a single transition with actual sampled action indices"""
         self.states[self.ptr] = torch.tensor(state, dtype=torch.float32, device=self.device)
-        self.actions[self.ptr] = torch.tensor(action, dtype=torch.float32, device=self.device)
+        self.actions[self.ptr] = torch.tensor(action_indices, dtype=torch.long, device=self.device)  # Store indices!
         self.log_probs[self.ptr] = log_prob
         self.rewards[self.ptr] = reward
         self.values[self.ptr] = value
@@ -314,96 +305,158 @@ class PPOController:
         self.critic = CriticNet(in_features=state_size).to(device)
 
         # Optimizers
-        self.actor_optimizer = optim.Adam(self.actor.parameters(), lr=3e-4)
-        self.critic_optimizer = optim.Adam(self.critic.parameters(), lr=3e-4)
+        self.actor_optimizer = optim.Adam(self.actor.parameters(), lr=1e-4)
+        self.critic_optimizer = optim.Adam(self.critic.parameters(), lr=1e-3)  # Critic can learn faster
 
         # PPO hyperparameters
         self.gamma = 0.99
         self.lam = 0.95
         self.clip_ratio = 0.2
-        self.target_kl = 0.025
-        self.policy_epochs = 5
-        self.value_epochs = 5
+        self.target_kl = 0.015
+        self.policy_epochs = 10
+        self.value_epochs = 10
+        self.entropy_coef = 0.01  # Entropy bonus for exploration
 
-        # PPO Buffer
-        self.buffer = PPOBuffer(size=2048, state_dim=state_size, action_dim=action_size, device=device)
+        # PPO Buffer - action_dim is number of signal positions (not total outputs)
+        # We'll store one index per signal position
+        num_signals = action_size // 4  # 4 possible states per signal (G, g, r, y)
+        self.buffer = PPOBuffer(size=8192, state_dim=state_size, action_dim=num_signals, device=device)
+        self.num_signals = num_signals
 
         # Training tracking
         self.training_step = 0
         self.actor_loss_history = deque(maxlen=1000)
         self.critic_loss_history = deque(maxlen=1000)
+        self.entropy_history = deque(maxlen=1000)
 
     def get_action_and_value(self, state, junction):
-        """Get action using PPO policy"""
+        """Get action using PPO policy and value estimate"""
         state_tensor = torch.tensor(state, dtype=torch.float32).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
-            # PPO Action Selection
+            # Get action logits from actor
             action_logits = self.actor(state_tensor)
-            action_probs = F.softmax(action_logits, dim=-1)
 
-            # PPO Critic Value
+            # Get value estimate from critic
             value = self.critic(state_tensor).squeeze()
 
-            # Sample action from PPO policy
-            dist = torch.distributions.Categorical(action_probs)
-            action_indices = dist.sample()
-            log_prob = dist.log_prob(action_indices).sum()
+            # Reshape logits: [batch, num_signals * 4] -> [batch, num_signals, 4]
+            action_logits = action_logits.view(-1, self.num_signals, 4)
 
-            # Convert to signal string
-            probs_numpy = action_probs.cpu().numpy().flatten()
-            signal_string = junction.decode_signal_action(probs_numpy)
+            # Sample action for each signal position independently
+            action_indices = []
+            log_probs = []
 
-            return signal_string, probs_numpy, log_prob, value
+            for signal_idx in range(self.num_signals):
+                signal_logits = action_logits[0, signal_idx, :]  # Get logits for this signal
+                dist = torch.distributions.Categorical(logits=signal_logits)
+
+                # Sample action index (0=G, 1=g, 2=r, 3=y)
+                action_idx = dist.sample()
+                action_indices.append(action_idx.item())
+                log_probs.append(dist.log_prob(action_idx))
+
+            # Total log probability (sum of independent choices)
+            total_log_prob = torch.stack(log_probs).sum()
+
+            # Convert action indices to signal string
+            signal_string = ''.join([junction.valid_states[idx] for idx in action_indices])
+
+            return signal_string, action_indices, total_log_prob, value
 
     def update_policy(self):
-        """Update PPO policy"""
+        """Update PPO policy using stored experiences"""
         # Get all data from buffer
         states, actions, old_log_probs, rewards, old_values, dones = self.buffer.get_all()
+
+
 
         if len(states) == 0:
             return
 
-        # Compute advantages and returns
+        # Compute advantages and returns using GAE
         advantages, returns = self.compute_gae(rewards, old_values, dones)
 
-        # Normalize advantages
+        # Normalize advantages (improves training stability)
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
-        # Update policy
+        # Update policy (actor)
         policy_loss_total = 0
+        entropy_total = 0
+
         for epoch in range(self.policy_epochs):
+            # Get current policy predictions
             action_logits = self.actor(states)
-            action_probs = F.softmax(action_logits, dim=-1)
+            action_logits = action_logits.view(-1, self.num_signals, 4)
 
-            dist = torch.distributions.Categorical(action_probs)
-            action_indices = torch.argmax(actions, dim=1)
-            new_log_probs = dist.log_prob(action_indices)
+            dist = torch.distributions.Categorical(logits=action_logits)
 
+            entropy = dist.entropy().sum(dim=1).mean()
+            # Calculate new log probabilities for the actions that were taken
+
+            new_log_probs = dist.log_prob(actions).sum(dim=1)
+
+            # new_log_probs = []
+            # entropies = []
+            #
+            # for i in range(len(states)):
+            #     log_prob_sum = 0
+            #     entropy_sum = 0
+            #
+            #     for signal_idx in range(self.num_signals):
+            #         signal_logits = action_logits[i, signal_idx, :]
+            #         dist = torch.distributions.Categorical(logits=signal_logits)
+            #
+            #         # Get log prob of the action that was actually taken
+            #         action_taken = actions[i, signal_idx]
+            #         log_prob_sum += dist.log_prob(action_taken)
+            #         entropy_sum += dist.entropy()
+            #
+            #     new_log_probs.append(log_prob_sum)
+            #     entropies.append(entropy_sum)
+            #
+            # new_log_probs = torch.stack(new_log_probs)
+            # entropy = torch.stack(entropies).mean()
+
+            # Calculate policy ratio
+            # print(old_log_probs.size())
+            # print(new_log_probs.size())
             ratio = torch.exp(new_log_probs - old_log_probs)
 
+            # PPO clipped objective
             surr1 = ratio * advantages
             surr2 = torch.clamp(ratio, 1 - self.clip_ratio, 1 + self.clip_ratio) * advantages
-            actor_loss = -torch.min(surr1, surr2).mean()
 
+            # Actor loss = -min(surr1, surr2) - entropy_bonus
+            actor_loss = -torch.min(surr1, surr2).mean() - self.entropy_coef * entropy
+
+            # Update actor
             self.actor_optimizer.zero_grad()
             actor_loss.backward()
             torch.nn.utils.clip_grad_norm_(self.actor.parameters(), 0.5)
             self.actor_optimizer.step()
 
             policy_loss_total += actor_loss.item()
+            entropy_total += entropy.item()
 
             # Check KL divergence for early stopping
-            kl = (old_log_probs - new_log_probs).mean()
-            if kl > self.target_kl:
-                break
+            with torch.no_grad():
+                kl = (old_log_probs - new_log_probs).mean()
+                if kl > self.target_kl:
+                    print(f"  Early stopping at epoch {epoch} due to KL={kl:.4f}")
+                    break
 
-        # Update critic
+        # Update critic (value function)
         value_loss_total = 0
+
         for epoch in range(self.value_epochs):
+            # Get current value predictions
             current_values = self.critic(states).squeeze()
+
+            # Value loss (MSE between predicted and actual returns)
             critic_loss = F.mse_loss(current_values, returns)
 
+            # Update critic
             self.critic_optimizer.zero_grad()
             critic_loss.backward()
             torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 0.5)
@@ -414,25 +467,38 @@ class PPOController:
         # Track losses
         avg_actor_loss = policy_loss_total / self.policy_epochs
         avg_critic_loss = value_loss_total / self.value_epochs
+        avg_entropy = entropy_total / self.policy_epochs
 
         self.actor_loss_history.append(avg_actor_loss)
         self.critic_loss_history.append(avg_critic_loss)
+        self.entropy_history.append(avg_entropy)
         self.training_step += 1
 
         # Print training info
         if self.training_step % 10 == 0:
             recent_actor_loss = np.mean(list(self.actor_loss_history)[-10:])
             recent_critic_loss = np.mean(list(self.critic_loss_history)[-10:])
+            recent_entropy = np.mean(list(self.entropy_history)[-10:])
 
+            print(f"\n{'=' * 50}")
             print(f"Training step {self.training_step}")
             print(f"  Actor Loss: {recent_actor_loss:.4f}")
             print(f"  Critic Loss: {recent_critic_loss:.4f}")
+            print(f"  Entropy: {recent_entropy:.4f}")
+            print(f"  Buffer Usage: {len(states)}/2048")
+            print(f"{'=' * 50}\n")
 
         # Clear buffer
         self.buffer.clear()
 
     def compute_gae(self, rewards, values, dones):
-        """Compute Generalized Advantage Estimation"""
+        """
+        Compute Generalized Advantage Estimation
+
+        This is where the CRITIC is crucial!
+        - advantages tell us how much better an action was than expected
+        - returns are the actual discounted rewards to train the critic
+        """
         advantages = torch.zeros_like(rewards)
         returns = torch.zeros_like(rewards)
 
@@ -447,38 +513,17 @@ class PPOController:
                 next_non_terminal = 1.0 - dones[t + 1].float()
                 next_value = values[t + 1]
 
+            # TD error: reward + discounted next value - current value estimate
             delta = rewards[t] + self.gamma * next_value * next_non_terminal - values[t]
+
+            # GAE accumulation
             gae = delta + self.gamma * self.lam * next_non_terminal * gae
             advantages[t] = gae
+
+            # Returns = advantages + baseline (value estimate)
             returns[t] = advantages[t] + values[t]
 
         return advantages, returns
-
-
-def save_model(actor, critic, episode, path="models"):
-    os.makedirs(path, exist_ok=True)
-    torch.save({
-        'episode': episode,
-        'actor': actor.state_dict(),
-        'critic': critic.state_dict(),
-    }, os.path.join(path, f"ppo_checkpoint{datetime.today().strftime('%Y-%m-%d %H:%M:%S')}.pth"))
-    print(f"[SAVING] Episode {episode}")
-
-
-def load_latest_model(actor, critic, path="models"):
-    checkpoints = glob.glob(os.path.join(path, "ppo_checkpoint*.pth"))
-
-    if not checkpoints:
-        print("[LOADING] No checkpoint found, starting from scratch")
-        return 0
-
-    latest_checkpoint = max(checkpoints, key=os.path.getmtime)
-    checkpoint = torch.load(latest_checkpoint, map_location='cpu')
-    actor.load_state_dict(checkpoint['actor'])
-    critic.load_state_dict(checkpoint['critic'])
-
-    print(f"[LOADING] Loaded episode {checkpoint['episode']}")
-    return checkpoint['episode'] + 1
 
 
 def finding_files(folder_path="C:/Users/mateu/PycharmProjects/RL_sumo/training_scenarios"):
@@ -493,6 +538,11 @@ def finding_files(folder_path="C:/Users/mateu/PycharmProjects/RL_sumo/training_s
 def finding_files2():
     """Find all .sumocfg files from different difficulty folders"""
     folders = {
+        "0cars" : "C:/Users/mateu/Sumo/0cars",
+        "0cars2" : "C:/Users/mateu/Sumo/0cars2",
+        "1car0" : "C:/Users/mateu/Sumo/1car0",
+        "1car1" : "C:/Users/mateu/Sumo/1car1",
+        "1car2" : "C:/Users/mateu/Sumo/1car2",
         "Easy": "C:/Users/mateu/Sumo/Easy",
         "Quiet_easy": "C:/Users/mateu/Sumo/Quiet_easy",
         "easy_count_30": "C:/Users/mateu/Sumo/easy_count_30",
@@ -519,18 +569,64 @@ def finding_files2():
     return cfg_files
 
 
+def save_model(actor, critic, episode, path="models2"):
+    """Save model with global episode number"""
+    os.makedirs(path, exist_ok=True)
+    filepath = os.path.join(path, f"ppo_checkpoint_episode{episode}.pth")
+    torch.save({
+        'episode': episode,
+        'actor': actor.state_dict(),
+        'critic': critic.state_dict(),
+    }, filepath)
+    print(f"[SAVING] Model saved at episode {episode}")
 
-def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=False):
-    """Main training loop"""
+
+def load_latest_model(actor, critic, path="models2"):
+    """Load the latest model and return the next episode number"""
+    checkpoints = glob.glob(os.path.join(path, "ppo_checkpoint_episode*.pth"))
+
+    if not checkpoints:
+        print("[LOADING] No checkpoint found, starting from episode 0")
+        return 0
+
+    # Extract episode numbers from filenames
+    def extract_episode(filename):
+        try:
+            # Extract number from "ppo_checkpoint_episode{X}.pth"
+            basename = os.path.basename(filename)
+            episode_str = basename.replace("ppo_checkpoint_episode", "").replace(".pth", "")
+            return int(episode_str)
+        except:
+            return -1
+
+    # Find checkpoint with highest episode number
+    latest_checkpoint = max(checkpoints, key=extract_episode)
+    checkpoint = torch.load(latest_checkpoint, map_location='cpu')
+
+    actor.load_state_dict(checkpoint['actor'])
+    critic.load_state_dict(checkpoint['critic'])
+
+    loaded_episode = checkpoint['episode']
+    print(f"[LOADING] Loaded checkpoint from episode {loaded_episode}")
+    print(f"[LOADED] File: {latest_checkpoint}")
+
+    # Return next episode number to continue training
+    return loaded_episode + 1
+
+
+# Modified main loop to use corrected buffer storage
+def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=False, start_episode=0):
+    """Main training loop with proper critic usage"""
     training_memory = []
-    for episode in range(episodes):
-        print(f"\n=== Episode {episode} ===")
+
+    for local_episode in range(episodes):
+        global_episode = start_episode + local_episode
+        print(f"\n=== Global Episode {global_episode} (Local {local_episode}/{episodes}) ===")
 
         try:
             print(cfg_files[f_id])
             start_sumo(gui=use_gui, sumo_cfg_=cfg_files[f_id])
 
-            # Initialize junction and agent
             if junction is None:
                 junction_ids = traci.trafficlight.getIDList()
                 if not junction_ids:
@@ -544,22 +640,16 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=
                 state_size = len(junction.lanes) * 2 + junction.num_signals
                 action_size = junction.get_num_actions()
 
-                # Use PPO controller
                 agent = PPOController(state_size=state_size, action_size=action_size)
 
-                # Load model on initialization
-                start_episode = load_latest_model(
-                    actor=agent.actor,
-                    critic=agent.critic,
-                )
+                if start_episode == 0:
+                    loaded_episode = load_latest_model(agent.actor, agent.critic)
+                    if loaded_episode > 0:
+                        global_episode = loaded_episode + local_episode
+                        print(f"Adjusted global episode to {global_episode}")
 
-            # Save model periodically
-            if episode % 5 == 0 and episode > 0:
-                save_model(
-                    actor=agent.actor,
-                    critic=agent.critic,
-                    episode=episode
-                )
+            if global_episode > 0 and global_episode % 5 == 0:
+                save_model(agent.actor, agent.critic, global_episode)
 
             total_reward = 0
             episode_memory = []
@@ -568,7 +658,6 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=
             episode_rewards = []
             episode_actions = []
 
-            # Run simulation steps
             for step in range(3600):
                 try:
                     if not traci.isLoaded():
@@ -579,72 +668,66 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=
                     if traci.simulation.getMinExpectedNumber() <= 0:
                         break
 
-                    # Get current state
                     state = junction.get_state()
 
-                    # Get action using PPO
-                    signal_string, action_probs, log_prob, value = agent.get_action_and_value(state, junction)
+                    # Get action AND value estimate
+                    signal_string, action_indices, log_prob, value = agent.get_action_and_value(state, junction)
 
-                    # Apply signal
                     success = junction.apply_signal_string(signal_string)
                     if not success:
                         break
 
-                    # Nagroda
                     reward = junction.get_reward()
                     total_reward += reward
 
-                    # Tworzenie pamięci
                     episode_actions.append(signal_string)
                     episode_rewards.append(reward)
 
-
-                    # Log rewards periodically
                     if step % 200 == 0:
                         mean_reward = np.mean(episode_rewards)
                         episode_mean_reward.append(mean_reward)
-                        Gs = sum([list(signal_string).count('G') for signal_string in episode_actions])
-                        gs = sum([list(signal_string).count('g') for signal_string in episode_actions])
-                        ys = sum([list(signal_string).count('y') for signal_string in episode_actions])
-                        rs = sum([list(signal_string).count('r') for signal_string in episode_actions])
+                        Gs = sum([s.count('G') for s in episode_actions])
+                        gs = sum([s.count('g') for s in episode_actions])
+                        ys = sum([s.count('y') for s in episode_actions])
+                        rs = sum([s.count('r') for s in episode_actions])
                         episode_count_actions.append([Gs, gs, ys, rs])
 
                         episode_rewards = []
                         episode_actions = []
-                        print(f"Step {step}: Reward: {reward:.2f}, Signal: {signal_string}")
+                        print(f"Step {step}: Reward: {reward:.2f}, Value Est: {value:.2f}, Signal: {signal_string}")
 
                     done = (step >= 3599)
 
-                    # Store in buffer
-                    agent.buffer.store(state, action_probs, log_prob, reward, value, done)
+                    # Store action INDICES (not probabilities!)
+                    agent.buffer.store(state, action_indices, log_prob, reward, value, done)
 
-                    # Update policy when buffer is full
                     if agent.buffer.full:
+                        print("Buffer full - updating policy...")
                         agent.update_policy()
+
                 except IndexError:
                     pass
                 except Exception as e:
                     print(f"Error during simulation step {step}: {e}")
                     break
 
-            # Final policy update
             if not agent.buffer.full and agent.buffer.ptr > 0:
+                print("Episode ended - final policy update...")
                 agent.update_policy()
 
-            # Episode statistics
             avg_reward = np.mean(episode_rewards) if episode_rewards else 0
-            print(f"Episode {episode} finished:")
+            print(f"\nGlobal Episode {global_episode} finished:")
             print(f"  Total reward: {total_reward:.2f}")
             print(f"  Average reward per step: {avg_reward:.4f}")
-            print(f"  Steps completed: {len(episode_rewards)}")
 
-            episode_memory.append(
-                [episode_count_actions, episode_mean_reward, total_reward, cfg_files[f_id], avg_reward])
+            episode_memory.append([
+                episode_count_actions, episode_mean_reward, total_reward,
+                cfg_files[f_id], avg_reward, global_episode
+            ])
             training_memory.append(episode_memory)
 
-
         except Exception as e:
-            print(f"Error in episode {episode}: {e}")
+            print(f"Error in episode {global_episode}: {e}")
         finally:
             try:
                 if traci.isLoaded():
@@ -652,11 +735,12 @@ def ppo_main_loop(cfg_files, f_id, episodes, junction=None, agent=None, use_gui=
             except:
                 pass
 
-    return junction, agent, training_memory
-
+    next_episode = start_episode + episodes
+    return junction, agent, training_memory, next_episode
 
 def save_training_to_csv(training_memory, filename="training_log.csv"):
-    header = ["episode", "total_reward", "avg_reward", "cfg_file", "mean_rewards", "action_counts"]
+    """Save training data with global episode numbers"""
+    header = ["global_episode", "total_reward", "avg_reward", "cfg_file", "mean_rewards", "action_counts"]
     file_exists = os.path.exists(filename)
 
     with open(filename, mode='a', newline='') as file:
@@ -666,61 +750,12 @@ def save_training_to_csv(training_memory, filename="training_log.csv"):
 
         for episode_memory in training_memory:
             for data in episode_memory:
-                episode_count_actions, episode_mean_reward, total_reward, cfg_file, avg_reward = data
+                episode_count_actions, episode_mean_reward, total_reward, cfg_file, avg_reward, global_episode = data
                 writer.writerow([
-                    len(training_memory) - 1,
+                    global_episode,
                     total_reward,
                     avg_reward,
                     cfg_file,
                     episode_mean_reward,
                     episode_count_actions
                 ])
-
-# Main training loop
-def main():
-    cfg_files = finding_files()
-    print(cfg_files)
-    junction = None
-    agent = None
-
-    num_of_episodes = []
-
-    # chce zmienić to tak, żeby każdy z epizodów był po kolei 2 razy w treningu
-    # Trening na moich scenariuszach
-    for f_id in range(5, 10):
-        episodes = 2
-        num_of_episodes.append(episodes)
-        junction, agent, training_memory = ppo_main_loop(cfg_files, f_id, episodes, junction, agent, use_gui=False)
-        save_training_to_csv(training_memory)
-
-
-    for f_id in range(1, 5):
-        episodes = 2
-        num_of_episodes.append(episodes)
-        junction, agent, training_memory = ppo_main_loop(cfg_files, f_id, episodes, junction, agent)
-        save_training_to_csv(training_memory)
-
-
-    cfg_files2 = finding_files2()
-    print(cfg_files2)
-
-    # Traning na scenariuszach z OSM WebWizard
-    for f_id in range(len(cfg_files2)):
-        episodes = 2
-        num_of_episodes.append(episodes)
-        junction, agent, training_memory = ppo_main_loop(cfg_files2, f_id, episodes, junction, agent, use_gui=False)
-        save_training_to_csv(training_memory)
-
-    episodes = 2
-    f_id = 0
-    num_of_episodes.append(episodes)
-    junction, agent, training_memory = ppo_main_loop(cfg_files, f_id, episodes, junction, agent, use_gui=True)
-    save_training_to_csv(training_memory)
-
-    print(f"Total episodes trained: {sum(num_of_episodes)}")
-
-
-
-if __name__ == "__main__":
-    main()
-
