@@ -4,6 +4,13 @@
     <content url="file://$MODULE_DIR$">
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
       <excludeFolder url="file://$MODULE_DIR$/.venv312" />
+      <excludeFolder url="file://$MODULE_DIR$/Sumo" />
+      <excludeFolder url="file://$MODULE_DIR$/backup" />
+      <excludeFolder url="file://$MODULE_DIR$/dont_need_it" />
+      <excludeFolder url="file://$MODULE_DIR$/models_dqn_clean" />
+      <excludeFolder url="file://$MODULE_DIR$/models_dqn_clean_multi" />
+      <excludeFolder url="file://$MODULE_DIR$/models_dqn_phases_clean" />
+      <excludeFolder url="file://$MODULE_DIR$/someshit" />
     </content>
     <orderEntry type="jdk" jdkName="Python 3.12 (RL_sumo)" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />

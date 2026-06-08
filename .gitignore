@@ -1,0 +1,28 @@
+### --- Środowisko i narzędzia ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.idea/
+.vscode/
+.DS_Store
+
+### --- Dane i Logi (SUMO / Treningi) ---
+*.csv
+*.log
+*.tensorboard/
+
+### --- Artefakty modeli (Wagi / Checkpointy) ---
+# Ignoruje wszystkie foldery zaczynające się od 'models'
+models*/
+
+### --- Foldery tymczasowe i śmieci ---
+backup/
+tmp/
+scratch/
+someshit/
+dont_need_it/
+
+Sumo/

@@ -4,6 +4,9 @@ import time
 import random
 import traci
 
+"""
+    Sieć neuronowa, która zależnie od potrzeby generuje ciąg literowy sterujący siecią, albo wybiera jedną z faz
+"""
 
 def start_sumo(sumo_cfg_="C:/Users/mateu/Desktop/Sumo/2025-03-25-15-35-18/proste_skrzyz.sumocfg", gui=False):
     # Generate a random port to avoid conflicts
@@ -19,11 +22,11 @@ def start_sumo(sumo_cfg_="C:/Users/mateu/Desktop/Sumo/2025-03-25-15-35-18/proste
     else:
         sumo_cmd = ["sumo", "-c", sumo_cfg_]
 
-
-
     traci.start(sumo_cmd)
     time.sleep(0.5)
     return True
+
+
 
 def start_sumo2(sumo_cfg_="C:/Users/mateu/Desktop/Sumo/2025-03-25-15-35-18/proste_skrzyz.sumocfg", gui=False):
     if gui:
@@ -31,6 +34,44 @@ def start_sumo2(sumo_cfg_="C:/Users/mateu/Desktop/Sumo/2025-03-25-15-35-18/prost
         traci.start(sumo_cmd)
     else:
         return 0
+
+
+class StringGeneratorNet2(nn.Module):
+
+    def __init__(self, in_features=14, num_outputs=28):
+        super(StringGeneratorNet2, self).__init__()
+        self.num_outputs = num_outputs
+        self.fc1 = nn.Linear(in_features, 512)
+        self.fc2 = nn.Linear(512, 512)
+        self.signal_head = nn.Linear(512, num_outputs)
+
+    def forward(self, x):
+        x = F.relu(self.fc1(x))
+        x = F.relu(self.fc2(x))
+        signal_logits = self.signal_head(x)
+
+        return signal_logits
+
+class StringGeneratorNet1(nn.Module):
+    """
+    Neural network that generates traffic light control strings
+    """
+
+    def __init__(self, in_features=30, num_outputs=60):
+        super(StringGeneratorNet1, self).__init__()
+        self.num_outputs = num_outputs
+
+        self.fc1 = nn.Linear(in_features, 128)
+        self.fc2 = nn.Linear(128, 128)
+        self.signal_head = nn.Linear(128, num_outputs)
+
+
+    def forward(self, x):
+        x = F.relu(self.fc1(x))
+        x = F.relu(self.fc2(x))
+        signal_logits = self.signal_head(x)
+
+        return signal_logits
 
 class StringGeneratorNet(nn.Module):
     """
